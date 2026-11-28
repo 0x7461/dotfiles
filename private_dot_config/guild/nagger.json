@@ -6,7 +6,7 @@
   "reminders": [
     {
       "id": "ig-liked",
-      "message": "Export IG likes + refresh cookies: `archiver instagram backup --liked`",
+      "message": "Export IG likes + refresh cookies: drop instagram-*.zip into ~/archive/instagram/@me/, run `archivist instagram archive liked` (validate --limit 1 first)",
       "every_days": 91,
       "anchor": "2026-06-08"
     },
