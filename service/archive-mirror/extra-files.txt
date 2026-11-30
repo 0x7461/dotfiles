@@ -1,0 +1,17 @@
+# Files that exist only on this laptop and cannot be regenerated — the subset of
+# the gitignored list (caretaker PLAN.md, 2026-10-09 sweep) that has no other copy.
+# Read by the archive-mirror service with `rsync --files-from`, paths relative to
+# ~/projects, mirrored to nas:/home/ta/projects/backup/. Secrets stay out on
+# purpose (the sweep's decision): .env*, *.session and bouncer/amo-creds are
+# excluded by rule in the run script, not by omission here.
+#
+# Re-point at a NEW path if one of these moves; a stale entry is skipped
+# (--ignore-missing-args) rather than failing the run, so nothing is lost but
+# nothing is backed up either. Verified present 2026-11-30.
+guild/PLAN.md
+smith/PLAN.md
+smith/.claude/worktrees/fix-update-check-parser/REVIEW_FINDINGS.md
+bouncer/src/.amo-upload-uuid
+telegraphist/output/
+telegraphist/reference/
+closed/librechat/

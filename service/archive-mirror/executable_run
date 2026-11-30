@@ -1,0 +1,66 @@
+#!/bin/sh
+exec 2>&1
+/home/ta/.local/bin/wait-net 300 || exit 75   # 75 = deferred (the job never started), not 1 — see wait-net
+export HOME=/home/ta
+
+# ~/archive -> NAS mirror (caretaker PLAN.md ## Backlog). Layer 2 of the backup
+# lane: the laptop has no local snapshot layer (/ and /home are ext4) and the T7
+# third copy is absent, so the NAS is the only recovery path besides its own btrbk
+# snapshots (14 daily + 8 weekly, /.snapshots). That is why --delete is gated
+# before it runs:
+#
+#   1. /home must be a real mountpoint. An unmounted /home does not leave an empty
+#      ~/archive (rsync would just fail on a missing source); the reachable case is
+#      "exists but wrong" — a bind mount, a half-restored tree, a typo'd archive
+#      dir — which is what gate 2 catches.
+#   2. ~/archive must hold >= 10,000 files (baseline 41,750, 2026-11-30).
+#   3. `archivist merge` must report convergence: pull 0 from nas. The NAS's own
+#      archivist writes stories at 06:00/18:00 ICT and only the merge carries them
+#      here, so an unmerged NAS file is unknown on this side and --delete would
+#      erase it. A runs-ledger rc+age check is NOT a substitute: merge exits 0
+#      while merely echoing skipped items (commands/merge.py _unpack_runs), and
+#      the two machines are on different clocks (+09 here, +07 on the NAS).
+#      Residual class left open: a file the NAS holds whose ledger row both sides
+#      already agree on — see the plan's prevention backlog item.
+#
+# Gate failures exit 1, not 75: the job ran and refused, which caretaker surfaces
+# as a failing streak. 75 stays reserved for "never started" (wait-net).
+# --max-delete=200 bounds damage rather than preventing it (rsync deletes the
+# first 200, then exits 25); the measured baseline is 2 deletions per 14 days.
+# --delete-after so a partially failed transfer never reaches the delete phase.
+
+# snooze does not touch its own timefile: the job must, or a failure inside the
+# slot's 12h slack re-fires on every runsv restart. Same wrapper as caretaker-bump.
+#
+# Second pass: the gitignored-file list (extra-files.txt) has no other copy, so it
+# rides the same run into nas:/home/ta/projects/backup/. Its own --delete is
+# confined to that dedicated tree; secrets stay out by rule (see the list's header).
+tf=/home/ta/.local/state/snooze/archive-mirror
+mkdir -p /home/ta/.local/state/snooze
+exec snooze -H5 -M0 -s 12h -t "$tf" sh -c '
+  touch "$1" || exit 1
+
+  mountpoint -q /home || { echo "gate: /home is not a mountpoint — refusing to mirror"; exit 1; }
+
+  n=$(find /home/ta/archive -type f | wc -l)
+  [ "$n" -ge 10000 ] || {
+    echo "gate: ~/archive holds only $n files (floor 10000) — refusing to mirror"; exit 1; }
+
+  conv=$(/home/ta/projects/archivist/.venv/bin/archivist merge 2>&1 |
+         grep -o "pull [0-9]* from nas" | tail -1)
+  [ "$conv" = "pull 0 from nas" ] || {
+    echo "gate: archivist merge is not converged (${conv:-no compare line}) — refusing to mirror"
+    exit 1; }
+
+  rc=0
+  rsync -aAX --delete --delete-after --max-delete=200 --stats -h \
+    /home/ta/archive/ nas:/home/ta/archive/ || rc=$?
+
+  rsync -aAX -r --delete --delete-after --max-delete=200 --stats -h --ignore-missing-args \
+    --exclude=".env*" --exclude="*.session" \
+    --exclude="closed/librechat/data-node/" \
+    --files-from=/home/ta/service/archive-mirror/extra-files.txt \
+    /home/ta/projects/ nas:/home/ta/projects/backup/ || rc=$?
+
+  exit $rc
+' sh "$tf"
