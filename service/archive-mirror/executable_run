@@ -57,10 +57,21 @@ exec snooze -H5 -M0 -s 24h -t "$tf" sh -c '
   [ "$n" -ge 10000 ] || {
     echo "gate: ~/archive holds only $n files (floor 10000) — refusing to mirror"; exit 1; }
 
-  conv=$(/home/ta/projects/archivist/.venv/bin/archivist merge 2>&1 |
-         grep -o "pull [0-9]* from nas" | tail -1)
+  # Poll rather than refuse on the first look: a catch-up run can land in the hour
+  # between a NAS stories pull (06:00/18:00 ICT) and the merge that carries it
+  # (07:00/19:00 ICT), where refusing is correct but transient. 8 x 5 min covers the
+  # 30 min jitter of the merge with margin; past that, refusing is the honest answer.
+  conv=""; i=0
+  while [ "$i" -lt 8 ]; do
+    conv=$(/home/ta/projects/archivist/.venv/bin/archivist merge 2>&1 |
+           grep -o "pull [0-9]* from nas" | tail -1)
+    [ "$conv" = "pull 0 from nas" ] && break
+    i=$((i+1))
+    echo "gate: archivist merge not converged (${conv:-no compare line}) — retry $i/8 in 5m"
+    sleep 300
+  done
   [ "$conv" = "pull 0 from nas" ] || {
-    echo "gate: archivist merge is not converged (${conv:-no compare line}) — refusing to mirror"
+    echo "gate: archivist merge still not converged (${conv:-no compare line}) — refusing to mirror"
     exit 1; }
 
   rc=0
