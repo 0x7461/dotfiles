@@ -27,17 +27,28 @@ export HOME=/home/ta
 # as a failing streak. 75 stays reserved for "never started" (wait-net).
 # --max-delete=200 bounds damage rather than preventing it (rsync deletes the
 # first 200, then exits 25); the measured baseline is 2 deletions per 14 days.
+# A deliberate bulk purge trips it on purpose — 2026-12-01, the user removed an
+# unfollowed account's directory (268 files) and the run stopped at 200 with the
+# account dirs left non-empty. Finish such a purge with a one-off manual run
+# without --max-delete, then let the nightly resume; exit 25 is the friction, not
+# a bug, and btrbk's 00:00 snapshot still holds the pre-purge copy.
 # --delete-after so a partially failed transfer never reaches the delete phase.
 
 # snooze does not touch its own timefile: the job must, or a failure inside the
-# slot's 12h slack re-fires on every runsv restart. Same wrapper as caretaker-bump.
+# slack window re-fires on every runsv restart. Same wrapper as caretaker-bump.
+#
+# -s 24h, not the 12h the merge uses: this job has ONE slot a day, and 12h of slack
+# meant a laptop that was off at 05:00 skipped the day outright (2026-12-01: boots at
+# 21:08, the 05:00 slot 16h gone, nothing ran). A 24h window makes it "first boot
+# after 05:00", which is the cadence a daily mirror actually wants. Verified:
+# `snooze -n -H5 -M0 -s 12h -t <tf 20h old>` -> tomorrow 05:00; -s 24h -> now.
 #
 # Second pass: the gitignored-file list (extra-files.txt) has no other copy, so it
 # rides the same run into nas:/home/ta/projects/backup/. Its own --delete is
 # confined to that dedicated tree; secrets stay out by rule (see the list's header).
 tf=/home/ta/.local/state/snooze/archive-mirror
 mkdir -p /home/ta/.local/state/snooze
-exec snooze -H5 -M0 -s 12h -t "$tf" sh -c '
+exec snooze -H5 -M0 -s 24h -t "$tf" sh -c '
   touch "$1" || exit 1
 
   mountpoint -q /home || { echo "gate: /home is not a mountpoint — refusing to mirror"; exit 1; }
