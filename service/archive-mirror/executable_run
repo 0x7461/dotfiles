@@ -74,15 +74,63 @@ exec snooze -H5 -M0 -s 24h -t "$tf" sh -c '
     echo "gate: archivist merge still not converged (${conv:-no compare line}) — refusing to mirror"
     exit 1; }
 
-  rc=0
-  rsync -aAX --delete --delete-after --max-delete=200 --stats -h \
-    /home/ta/archive/ nas:/home/ta/archive/ || rc=$?
+  rc=0 arc=0 extrac=0
+  ts=$(date -u +%Y%m%dT%H%M%S)
+  state=/home/ta/.local/state/archive-mirror
+  ledger=/home/ta/.local/share/caretaker/runs/archive-mirror.deletes
+  mkdir -p "$state" /home/ta/.local/share/caretaker/runs
 
-  rsync -aAX -r --delete --delete-after --max-delete=200 --stats -h --ignore-missing-args \
+  # Retire dated trash older than 30 days. The script rides stdin because the NAS
+  # login shell is fish, and that keeps the path/glob quoting out of both shells.
+  ssh -o BatchMode=yes nas bash -s < /home/ta/service/archive-mirror/prune-trash.sh ||
+    echo "warn: trash prune failed (rc $?) — trash keeps growing until the next run"
+
+  # --backup + a *relative* --backup-dir: relative to the destination on the NAS, so
+  # "../archive-trash/$ts" is /home/ta/archive-trash/$ts. A sibling of the mirrored
+  # tree, never inside it, so --delete cannot reach the trash and no protect rule is
+  # needed. Verified 2026-12-02 against a throwaway pair of trees on the NAS.
+  # Cost: --backup also copies modified files, not only deletions. Measured the same
+  # day: a normal run carries 0 modifications (2 additions), so the extra copies are
+  # noise; the 30-day prune bounds it either way.
+  log=$state/archive-$ts.log
+  rsync -aAX --delete --delete-after --max-delete=200 --info=del --stats -h \
+    --backup --backup-dir="../archive-trash/$ts" \
+    /home/ta/archive/ nas:/home/ta/archive/ > "$log" 2>&1 || arc=$?
+  cat "$log"
+  # The extras lane deletes into its own trash, one level above its destination
+  # (nas:/home/ta/projects/backup/ -> nas:/home/ta/projects/backup-trash/).
+  log=$state/extras-$ts.log
+  rsync -aAX -r --delete --delete-after --max-delete=200 --info=del --stats -h \
+    --backup --backup-dir="../backup-trash/$ts" \
+    --ignore-missing-args \
     --exclude=".env*" --exclude="*.session" \
     --exclude="closed/librechat/data-node/" \
     --files-from=/home/ta/service/archive-mirror/extra-files.txt \
-    /home/ta/projects/ nas:/home/ta/projects/backup/ || rc=$?
+    /home/ta/projects/ nas:/home/ta/projects/backup/ > "$log" 2>&1 || extrac=$?
+  cat "$log"
 
+  # The per-run deletion audit: one JSON line per lane, read by caretaker
+  # scan_mirror_deletes. Counted from the rsync --info=del lines, files only (a
+  # directory line ends in "/"). Written even on a non-zero rc: a run that stopped
+  # at --max-delete is exactly the run worth auditing. Same dir and the same
+  # 50-line cap as the ./finish run-outcome ledger. The whole body must avoid
+  # apostrophes: it sits inside a single-quoted sh -c argument.
+  for lane in archive extras; do
+    case $lane in
+      archive) lrc=$arc; ldir="/home/ta/archive-trash/$ts" ;;
+      extras)  lrc=$extrac; ldir="/home/ta/projects/backup-trash/$ts" ;;
+    esac
+    n=$(grep -c "^deleting .*[^/]\$" "$state/$lane-$ts.log" 2>/dev/null || true)
+    printf "{\"ts\":\"%s\",\"lane\":\"%s\",\"rc\":%s,\"deleted\":%s,\"trash\":\"%s\"}\n" \
+      "$ts" "$lane" "$lrc" "${n:-0}" "$ldir" >> "$ledger"
+  done
+  tail -n 50 "$ledger" > "$ledger.tmp" 2>/dev/null && mv "$ledger.tmp" "$ledger"
+
+  # The per-run logs exist for the count above and for reading a bad run afterwards -
+  # they are not the audit record (the ledger is), so they get the trash retention.
+  find "$state" -name '*.log' -type f -mtime +30 -delete 2>/dev/null
+
+  rc=$arc
+  [ "$extrac" -ne 0 ] && rc=$extrac
   exit $rc
 ' sh "$tf"
