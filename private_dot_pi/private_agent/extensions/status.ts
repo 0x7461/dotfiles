@@ -13,7 +13,7 @@ import { join } from "node:path";
 // ExDump/Dead zone read off the context window.
 //
 // Segments, left to right:
-//   dir (branch) [changed] │ ctx <tokens> (<%>) <zone> │ <tps> │ CH<pct> │ (used) 5h N% …   …   model • thinking | ⚡87% | 14:32
+//   dir (branch) [changed] │ ctx <tokens> (<%>) <zone> │ <tps> │ CH<pct> │ (used) 5h N% · week N% · month N% · renews 15d   …   model • thinking | ⚡87% | 14:32
 //
 // The model is right-aligned to the terminal edge, as the built-in footer did.
 //
@@ -237,10 +237,24 @@ function goWeekStart(now: number): number {
 	return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - sinceMonday);
 }
 
-function goCycleStart(now: number): number {
+// The instant the paid period renews, which is also when the month meter starts over.
+function goCycleReset(now: number): number {
 	let reset = Date.parse(GO_CYCLE_RESET_SEED);
 	while (reset <= now) reset = plusMonths(reset, 1);
-	return plusMonths(reset, -1);
+	return reset;
+}
+
+function goCycleStart(now: number): number {
+	return plusMonths(goCycleReset(now), -1);
+}
+
+// Time left in the paid period, in the coarsest unit that still reads as a countdown — days, then
+// hours, then minutes. Floored, so a full day is never claimed while 20 hours remain.
+function goCountdown(ms: number): string {
+	const mins = Math.max(0, Math.floor(ms / 60_000));
+	if (mins < 60) return `${mins}m`;
+	if (mins < 1440) return `${Math.floor(mins / 60)}h`;
+	return `${Math.floor(mins / 1440)}d`;
 }
 
 function goIsPeak(ms: number): boolean {
@@ -449,7 +463,10 @@ function goStatus(ctx: ExtensionContext): string {
 	// by no API, and a hand-seeded figure drifts, so the fact is all this claims to know.
 	const latest = charges.filter((c) => c.source).reduce<GoCharge | undefined>((a, c) => (!a || c.ts > a.ts ? c : a), undefined);
 	const suffix = latest?.source === "balance" ? ` · ${ctx.ui.theme.fg("warning", "on credit")}` : "";
-	return `(${goMeterMode}) ${meters.join(" · ")}${suffix}`;
+	// The month meter is the only one whose reset the console counts down to, and the countdown is
+	// what tells you whether a high reading is about to clear or is yours for two more weeks.
+	const renewIn = ctx.ui.theme.fg("dim", `renews ${goCountdown(goCycleReset(now) - now)}`);
+	return `(${goMeterMode}) ${meters.join(" · ")} · ${renewIn}${suffix}`;
 }
 
 interface FooterState {
