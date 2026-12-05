@@ -161,14 +161,16 @@ const GO_MODELS: Record<string, GoModel> = {
 // Unknown model: assume the smallest common allowance so the meter errs toward warn.
 const GO_MONTHLY_USD_DEFAULT = 15;
 
-// The three windows mirror the Console's Go page, and each reads as a share of the one monthly
-// allowance — the Console prints "5-hour window 12% used · Weekly 15% · Monthly 80%", where 12%
-// and 15% are percentages of the monthly allowance, not of a smaller bucket. The 5-hour (20%) and
-// weekly (50%) figures are rate *limits* — a ceiling on how much of the allowance a window may
-// burn — not denominators for the percentage. A model's own monthly limit is the conversion rate
-// into the pool: Pro's $15 makes $1 of list price cost $4 of the $60 allowance, Flash's $80 makes
-// it cost $0.75, so charges from **every** model are summed, never kept apart. (The Console's
-// Models panel is a share of traffic, not of allowance.)
+// The three windows mirror the Console's Go page, and each reads as a share of **its own limit**,
+// which is what the Console divides by: the 5-hour window allows 20% of the monthly allowance (a
+// $12 ceiling on a $60 plan), the week 50% ($30), the month all of it ($60). A dollar spent in one
+// window moves all three readings by a different amount, and that is the Console's behaviour too —
+// the reconciliation of 2026-11-05 read its numbers the same way (weekly $1.88 = 6% of $30, rolling
+// $0.06 = 0% of $12, monthly $41.39 = 69% of $60). Dividing every window by $60 understated the
+// short windows by 2x and 5x until 2026-12-05. A model's own monthly rate is the conversion into
+// the pool: Pro's $15 makes $1 of list price cost $4 of the $60 allowance, Flash's $80 makes it
+// cost $0.75, so charges from **every** model are summed, never kept apart. (The Console's Models
+// panel is a share of traffic, not of allowance.)
 //
 // Window boundaries, per opencode.ai/docs/console/go:
 //   • 5-hour — 20% limit, window starts on first use and lasts five hours. Modelled here as the
@@ -191,6 +193,13 @@ const GO_MONTHLY_USD_DEFAULT = 15;
 // 2026-11-19 against the console countdown ("Renews in 1h 20m" at 23:14 KST).
 const GO_CYCLE_RESET_SEED = "2026-11-20T00:32:00+09:00";
 const ROLLING_MS = 5 * 3600_000;
+// Each window's ceiling in plan dollars: the share of the monthly allowance the window may burn.
+// These are the denominators the Console's percentages use — not GO_PLAN_MONTHLY_USD for all three.
+const GO_LIMIT = {
+	fiveHour: GO_PLAN_MONTHLY_USD * 0.2,
+	week: GO_PLAN_MONTHLY_USD * 0.5,
+	month: GO_PLAN_MONTHLY_USD,
+};
 
 // Which way the spend segment reads. A display preference, so it lives with the ledger in the
 // pilot's state dir rather than in `settings.json`, which chezmoi owns — a key written into it
@@ -386,6 +395,14 @@ type GoCharge = { ts: number; allowance: number; source: string };
 
 // Rows written by the provider_stream_event handler. A line still being appended fails to parse
 // and is skipped; the next render picks it up.
+//
+// pi delivers the final usage-bearing chunk twice for some responses: of the 915 duplicated rows in
+// the first six weeks, 809 were written back-to-back (median gap 0 ms) and almost all were
+// deepseek-v4-pro. A duplicate inflates every window containing it — on 2026-12-05 the month read
+// 28% against the Console's 17% — so a payload identical to the row just before it is dropped.
+// Done on read rather than on write, because it also heals the rows already in the file.
+const GO_LEDGER_DEDUPE_MS = 2000;
+
 function ledgerCharges(): GoCharge[] {
 	let raw: string;
 	try {
@@ -394,11 +411,18 @@ function ledgerCharges(): GoCharge[] {
 		return []; // no request captured yet
 	}
 	const out: GoCharge[] = [];
+	let prev: { key: string; ts: number } | undefined;
 	for (const line of raw.split("\n")) {
 		if (!line) continue;
 		try {
 			const e = JSON.parse(line);
 			if (!Number.isFinite(e.ts)) continue;
+			const key = `${e.model}|${e.allowance}|${e.list_cost}|${e.cost}|${e.billing_source}`;
+			if (prev && key === prev.key && e.ts - prev.ts < GO_LEDGER_DEDUPE_MS) {
+				prev = { key, ts: e.ts };
+				continue;
+			}
+			prev = { key, ts: e.ts };
 			out.push({ ts: e.ts, allowance: Number(e.allowance) || 0, source: String(e.billing_source ?? "") });
 		} catch {
 			continue;
@@ -453,9 +477,9 @@ function goStatus(ctx: ExtensionContext): string {
 		return heat(ctx, spent, `${label} ${text}`);
 	};
 	const meters = [
-		meter("5h", dollars(now - ROLLING_MS), GO_PLAN_MONTHLY_USD),
-		meter("week", dollars(goWeekStart(now)), GO_PLAN_MONTHLY_USD),
-		meter("month", dollars(cycleStart), GO_PLAN_MONTHLY_USD),
+		meter("5h", dollars(now - ROLLING_MS), GO_LIMIT.fiveHour),
+		meter("week", dollars(goWeekStart(now)), GO_LIMIT.week),
+		meter("month", dollars(cycleStart), GO_LIMIT.month),
 	];
 	// Go bills the Console balance once a window is exhausted and says so on every response, so the
 	// newest request that carried a billing source is the current state — not "any balance charge
