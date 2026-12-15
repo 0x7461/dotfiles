@@ -1,0 +1,11 @@
+#!/bin/sh
+exec 2>&1
+/home/ta/.local/bin/wait-net 300 || exit 75   # 75 = deferred (the job never started), not 1 — see wait-net
+export PATH="/home/ta/.local/bin:$PATH"
+cd /home/ta/projects/caretaker
+# Audio wedge detector. Every 10 min, alerts once per episode when the ALC287
+# codec's runtime resume hangs (wireplumber in D-state / codec mid-transition),
+# with the recovery recipe (sudo hda-codec-recover), then a recovery notice.
+# wait-net gates the alert channel; no catch-up timefile — a slot missed while
+# the laptop sleeps has nothing to catch up on.
+exec snooze -M /10 uv run python -m caretaker.audio
