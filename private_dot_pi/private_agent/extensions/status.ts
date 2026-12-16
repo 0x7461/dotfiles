@@ -9,11 +9,10 @@ import { join } from "node:path";
 // can only append a separate line below the footer (footer.js: all status keys are joined
 // into one string and pushed as an extra line) — it can never compose into the footer line
 // itself. Owning the footer is what statusline-pi (luongnv89/pi-extensions) does, and this
-// borrows its layout: one line, segments joined by a muted separator, a Plan/Code/Dump/
-// ExDump/Dead zone read off the context window.
+// borrows its layout: one line, segments joined by a muted separator.
 //
 // Segments, left to right:
-//   dir (branch) [changed] │ ctx <tokens> (<%>) <zone> │ <tps> │ CH<pct> │ (used) 5h N% · week N% · month N% · renews 15d   …   model • thinking | ⚡87% | 14:32
+//   dir (branch) [changed] │ ctx <tokens> (<%>) │ <tps> │ CH<pct> │ (used) 5h N% · week N% · month N% · renews 15d   …   model • thinking | ⚡87% | 14:32
 //
 // The model is right-aligned to the terminal edge, as the built-in footer did.
 //
@@ -354,8 +353,8 @@ function contextZone(
 	return "Dead";
 }
 
-// Only the zones that call for action carry colour, so the zone word is the signal and the
-// colour never the only one.
+// Only the zones that call for action carry colour, and it lands on the percentage now that the
+// zone word is gone: a nearly-full context reads warning, a dead one error, on the number itself.
 function contextZoneColor(zone: string): "warning" | "error" | undefined {
 	if (zone === "Dead") return "error";
 	if (zone === "Dump" || zone === "ExDump") return "warning";
@@ -634,13 +633,11 @@ export default function (pi: ExtensionAPI) {
 			state.ctx = undefined;
 			return;
 		}
-		const zone = contextZone(usage.tokens, usage.contextWindow);
-		const color = contextZoneColor(zone);
+		const color = contextZoneColor(contextZone(usage.tokens, usage.contextWindow));
 		const pct = usage.percent != null ? `${Math.round(usage.percent)}%` : "?";
 		state.ctx = [
 			`ctx ${Math.floor(usage.tokens / 1000)}K`,
-			ctx.ui.theme.fg("dim", `(${pct})`),
-			color ? ctx.ui.theme.fg(color, zone) : zone,
+			ctx.ui.theme.fg(color ?? "dim", `(${pct})`),
 		].join(" ");
 	}
 
