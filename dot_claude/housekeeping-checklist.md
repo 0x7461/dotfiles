@@ -3,7 +3,7 @@
 Trigger-based checklist for keeping docs, configs, and services in sync.
 Referenced by the `/housekeeping` skill. Self-reviews every 30 days.
 
-**Last reviewed:** 2026-11-04 (ithaca-watch section retired after its month; a `find` over `~/.claude` is now blocked by `private-guard`, so the CC-side symlinks are checked by name instead)
+**Last reviewed:** 2026-12-16 (glossary item updated: the glossary stopped always-loading on 2026-11-12 — now read on-demand via `~/.agents/reference/glossary.md`, the store symlink into the vault; the `~/.claude/rules/glossary.md` symlink is gone. Remaining sections verified current: paths, snooze patterns, runit/caretaker hooks all present.)
 **Last CC cleanup:** 2026-10-25 (caretaker #18: store-check 138 files / 0 problems, always-loaded 39,774 chars, memcheck 94 / 0 problems, harness settings have no CC counterpart to review on this machine)
 **Last store cleanup:** 2026-10-30 (a skill can be counted and load nowhere: `a9ed70b` put a `: ` inside the `context` skill's `description`, so every harness dropped it while `store-check` printed `148 files, 0 problems`; the `skill` rule now parses frontmatter with PyYAML and fails the skill if it raises — mutation tests 15 → 17. Store 149 files / 0 problems, memcheck 101 / 0, ithaca committed)
 
@@ -134,7 +134,7 @@ Run these in the project dir. Each is a quick `Bash` call; skip silently if not 
 - [ ] **Memory store integrity** — run `python3 ~/.agents/scripts/memcheck.py`. Folds into `store-check.py` above; run it standalone to see the per-memory detail memcheck itself prints (name == filename stem, description/type present, `[[links]]` resolve, MEMORY.md matches disk both ways). Fix anything it reports before finishing (all are mechanical). If a memory was added this session, it also catches a missing index entry.
 - [ ] MEMORY.md is index-only and under 200 lines — one line per memory, no content blocks, and no mirroring of harness-supplied facts (model IDs, tool names) that only go stale
 - [ ] **Glossary upkeep (#56)** — did this session coin/use a new shared-vocabulary term (project codename, tool shorthand, recurring abbreviation, or a person/place alias)? Offer to add it, routing by sensitivity:
-  - **Public** (codenames, tools, abbrevs) → `~/obsidian-vault/system/glossary.md` (loads globally via the `~/.claude/rules/glossary.md` symlink; **public terms only** — its contents ship to whatever model backs the session)
+  - **Public** (codenames, tools, abbrevs) → `~/obsidian-vault/system/glossary.md` (read **on-demand** via the store symlink `~/.agents/reference/glossary.md`, not always-loaded since 2026-11-12; **public terms only** — its contents ship to whatever model backs the session)
   - **PII** (people, places, real identities) → `~/.claude/pii-aliases.local.md` (local, un-synced — never put PII in the vault glossary)
   - Also flag any glossary entry this session made **stale** (a retired/renamed project or tool still listed as current). Transcript-driven only — full-glossary sweeps aren't this checklist's job.
 
