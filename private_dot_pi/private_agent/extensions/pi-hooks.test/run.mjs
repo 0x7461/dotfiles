@@ -462,6 +462,125 @@ check("git-state: a branch switch writes a second marker", entries.length === 2,
 check("git-state: the second marker carries the new branch", entries[1]?.[1]?.branch === "probe-branch");
 rmSync(repo, { recursive: true, force: true });
 
+// ---------------------------------------------------------------- lsp-diagnostics.ts
+// Fake LSP server over stdio: initialize + didOpen/didChange -> publishDiagnostics after a delay, so the
+// deferred path is proven to return the tool result before the diagnostic lands.
+const lspDir = mkdtempSync(join(tmpdir(), "lsp-diag-"));
+writeFileSync(join(lspDir, "marker.txt"), "");
+writeFileSync(join(lspDir, "a.txt"), "BAD_A\n");
+writeFileSync(join(lspDir, "clean.txt"), "fine\n");
+const fakeLsp = join(lspDir, "fake-lsp.mjs");
+writeFileSync(fakeLsp, `
+import { readFileSync } from "node:fs";
+let buf = Buffer.alloc(0);
+let texts = new Map();
+function send(msg) {
+  const body = JSON.stringify(msg);
+  process.stdout.write("Content-Length: " + Buffer.byteLength(body) + "\\r\\n\\r\\n" + body);
+}
+function publish(uri, version, text) {
+  const diags = [];
+  for (const tag of ["BAD_A", "BAD_B", "BAD_C"]) {
+    if (text.includes(tag)) {
+      diags.push({ range: { start: { line: 0, character: 0 } }, severity: 1, source: "fake", message: "failure " + tag });
+    }
+  }
+  setTimeout(() => send({ jsonrpc: "2.0", method: "textDocument/publishDiagnostics", params: { uri, version, diagnostics: diags } }), 60);
+}
+process.stdin.on("data", (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  for (;;) {
+    const end = buf.indexOf("\\r\\n\\r\\n");
+    if (end < 0) return;
+    const m = /Content-Length:\\s*(\\d+)/i.exec(buf.subarray(0, end).toString());
+    if (!m) { buf = buf.subarray(end + 4); continue; }
+    const total = end + 4 + Number(m[1]);
+    if (buf.length < total) return;
+    const msg = JSON.parse(buf.subarray(end + 4, total).toString());
+    buf = buf.subarray(total);
+    if (msg.method === "initialize") send({ jsonrpc: "2.0", id: msg.id, result: { capabilities: { textDocumentSync: 1 } } });
+    else if (msg.method === "textDocument/didOpen") {
+      texts.set(msg.params.textDocument.uri, msg.params.textDocument.version);
+      publish(msg.params.textDocument.uri, msg.params.textDocument.version, msg.params.textDocument.text);
+    } else if (msg.method === "textDocument/didChange") {
+      texts.set(msg.params.textDocument.uri, msg.params.textDocument.version);
+      publish(msg.params.textDocument.uri, msg.params.textDocument.version, msg.params.contentChanges[0].text);
+    } else if (msg.method === "shutdown" && msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, result: null });
+    else if (msg.method === "exit") process.exit(0);
+  }
+});
+`);
+const lspConfig = join(lspDir, "lsp.json");
+writeFileSync(lspConfig, JSON.stringify({ servers: [{
+	id: "fake", bin: process.execPath, args: [fakeLsp], extensions: [".txt"],
+	languageIdByExtension: { ".txt": "text" }, rootMarkers: ["marker.txt"],
+}] }));
+process.env.PI_LSP_CONFIG = lspConfig;
+const lspMod = await import(`${here}lsp-diagnostics.ts?case=ext`);
+check("lsp: identity strips the file:line:col prefix",
+	lspMod.diagnosticIdentity("src/a.py:12:4 error: bad thing") === "error: bad thing",
+	lspMod.diagnosticIdentity("src/a.py:12:4 error: bad thing"));
+const ledger = new lspMod.DiagnosticsLedger();
+const ledgerFirst = ledger.reduce("/x/a.py", ["a.py:1:1 error: boom", "a.py:2:1 error: other"]);
+const ledgerAgain = ledger.reduce("/x/a.py", ["a.py:5:1 error: boom"]);
+check("lsp: ledger first sight is fresh", ledgerFirst.fresh.length === 2, JSON.stringify(ledgerFirst));
+check("lsp: ledger suppresses a seen message even at a new line", ledgerAgain.fresh.length === 0 && ledgerAgain.dropped === 1, JSON.stringify(ledgerAgain));
+ledger.reduce("/x/a.py", []);
+check("lsp: an empty diagnostic set clears the file from the ledger",
+	ledger.reduce("/x/a.py", ["a.py:1:1 error: boom"]).fresh.length === 1);
+
+const lspSent = [];
+const lspHandlers = {};
+let lspTool;
+const lspPi = {
+	on: (event, handler) => (lspHandlers[event] = handler),
+	registerTool: (def) => (lspTool = def),
+	sendMessage: (message, options) => lspSent.push({ message, options }),
+};
+lspMod.default(lspPi);
+const waitFor = async (pred, ms = 1500) => {
+	const end = Date.now() + ms;
+	while (Date.now() < end) {
+		if (pred()) return true;
+		await new Promise((r) => setTimeout(r, 20));
+	}
+	return false;
+};
+await lspHandlers.session_start({}, { cwd: lspDir });
+
+const t0 = Date.now();
+await lspHandlers.tool_call({ toolName: "edit", toolCallId: "c1", input: { path: "a.txt" } }, { cwd: lspDir });
+writeFileSync(join(lspDir, "a.txt"), "BAD_A\nBAD_B\n");
+await lspHandlers.tool_result({ toolName: "edit", toolCallId: "c1", isError: false, input: { path: "a.txt" } });
+const resultMs = Date.now() - t0;
+check("lsp: edit tool_result does not wait for the server", resultMs < 60, `${resultMs} ms`);
+const arrived = await waitFor(() => lspSent.length === 1);
+check("lsp: deferred diagnostics arrive after the result as a steer message",
+	arrived && lspSent[0].options?.deliverAs === "steer", JSON.stringify(lspSent[0]?.message?.content));
+check("lsp: deferred message carries both new diagnostics",
+	arrived && lspSent[0].message.content.includes("failure BAD_A") && lspSent[0].message.content.includes("failure BAD_B"),
+	String(lspSent[0]?.message?.content));
+
+await lspHandlers.tool_call({ toolName: "edit", toolCallId: "c2", input: { path: "a.txt" } }, { cwd: lspDir });
+writeFileSync(join(lspDir, "a.txt"), "BAD_A\nBAD_B\nBAD_C\n");
+await lspHandlers.tool_result({ toolName: "edit", toolCallId: "c2", isError: false, input: { path: "a.txt" } });
+const arrived2 = await waitFor(() => lspSent.length === 2);
+check("lsp: a second edit delivers only the fresh diagnostic",
+	arrived2 && lspSent[1].message.content.includes("failure BAD_C") && !lspSent[1].message.content.includes("failure BAD_A"),
+	String(lspSent[1]?.message?.content));
+
+const explicit = await lspTool.execute("t1", { path: "a.txt" }, undefined, undefined, { cwd: lspDir });
+check("lsp: lsp_diagnostics reports no new diagnostics for an unchanged file",
+	explicit.content[0].text.includes("No new diagnostics"), explicit.content[0].text);
+const missing = await lspTool.execute("t2", { path: "x.zzz" }, undefined, undefined, { cwd: lspDir });
+check("lsp: an unknown extension returns a plain message, not a throw",
+	missing.content[0].text.includes("No LSP server configured"), missing.content[0].text);
+const clean = await lspTool.execute("t3", { path: "clean.txt" }, undefined, undefined, { cwd: lspDir });
+check("lsp: a clean file reports no diagnostics", clean.content[0].text.includes("No diagnostics"), clean.content[0].text);
+
+await lspHandlers.session_shutdown({}, { cwd: lspDir });
+rmSync(lspDir, { recursive: true, force: true });
+
 console.log(`\n${pass} passed, ${failures.length} failed`);
 if (failures.length) {
 	for (const f of failures) console.log(`  ${f}`);
