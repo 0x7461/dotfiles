@@ -429,4 +429,23 @@ require('lazy').setup({
   },
 })
 
+-- chronicler: log each manual file write (one JSONL line) so the activity layer (recap)
+-- can see hand-edited work — ~/.local/state/nvim/activity.jsonl, rotated at ~1 MB.
+local chronicler_activity_log = vim.fn.stdpath('state') .. '/activity.jsonl'
+vim.api.nvim_create_autocmd('BufWritePost', {
+  callback = function()
+    local name = vim.api.nvim_buf_get_name(0)
+    if name == '' then return end
+    local size = vim.fn.getfsize(chronicler_activity_log)
+    if size > 1048576 then
+      os.rename(chronicler_activity_log, chronicler_activity_log .. '.old')
+    end
+    local f = io.open(chronicler_activity_log, 'a')
+    if f then
+      f:write(vim.json.encode({ ts = os.time(), path = vim.fn.fnamemodify(name, ':p') }), '\n')
+      f:close()
+    end
+  end,
+})
+
 -- vim: ts=2 sts=2 sw=2 et
